@@ -690,10 +690,35 @@
     background: rgba(110, 242, 164, .07);
   }
   .linux-cmd {
+    position: relative;
     font-weight: 700;
     color: #ffe45c;
     text-shadow: 0 0 10px rgba(255, 228, 92, .35);
+    cursor: help;
+    border-bottom: 1px dotted rgba(255, 228, 92, .55);
   }
+  .linux-cmd::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 7px);
+    z-index: 30;
+    display: none;
+    width: max-content;
+    max-width: 290px;
+    padding: 7px 10px;
+    border: 1px solid var(--amber);
+    border-radius: 4px;
+    background: #07120d;
+    color: #d8ffe8;
+    font: 12px/1.45 'Courier New', monospace;
+    text-shadow: none;
+    white-space: normal;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, .65);
+    pointer-events: none;
+  }
+  .linux-cmd:hover::after,
+  .linux-cmd:focus-visible::after { display: block; }
   .linux-meta { color: var(--muted); font-size: 11px; }
 
   .scare-overlay {
@@ -1474,6 +1499,32 @@ auto_restart = false`
 
   // Все команды в цели задания подсвечиваются жёлтым, а не только первая.
   const GOAL_COMMANDS = /\b(whoami|id|pwd|ls|cd|cat|find|grep|chmod|ps|kill|ss|iptables|sed|sha256sum|tar|systemctl)\b[^—;]*/g;
+  // Подсказка при наведении мышью (и при фокусе с клавиатуры) на команду.
+  const COMMAND_TIPS = {
+    whoami: "Показывает имя текущего пользователя.",
+    id: "Показывает UID, GID и группы пользователя.",
+    pwd: "Показывает текущий каталог.",
+    ls: "Список файлов и каталогов. ls -la показывает скрытые файлы и права.",
+    cd: "Переход в каталог. cd .. — на уровень выше, cd — в корень.",
+    cat: "Выводит содержимое файла целиком.",
+    find: "Ищет файлы по имени. find /var/log -name \"*.log\" — поиск логов.",
+    grep: "Ищет строки по подстроке. Флаг -i — без учёта регистра.",
+    chmod: "Меняет права доступа. chmod 640 file — читают только владелец и группа.",
+    ps: "Список процессов. ps aux — все процессы в системе.",
+    kill: "Завершает процесс по его номеру (PID).",
+    ss: "Показывает открытые порты. ss -tulpn — кто их слушает.",
+    iptables: "Правила брандмауэра. iptables -A INPUT ... -j DROP блокирует IP.",
+    sed: "Меняет текст в файле. sed -i заменяет строку на месте.",
+    sha256sum: "Считает SHA-256 файла — проверка целостности.",
+    tar: "Упаковывает файлы в архив. -czf — архив со сжатием gzip.",
+    systemctl: "Управляет службами. restart перезапускает службу.",
+    reset: "Сбрасывает миссию и весь прогресс.",
+    help: "Показывает справку по всем командам терминала.",
+    arcade: "Открывает бесконечную аркаду (после всех заданий).",
+    clear: "Очищает экран терминала, миссию не сбрасывает.",
+    name: "Задаёт имя кадета, которое появится в финале.",
+    gadget: "Выдаёт случайный гаджет.",
+  };
   function goalText(text) {
     const span = document.createElement("span");
     span.textContent = text;
@@ -1489,6 +1540,11 @@ auto_restart = false`
       const code = document.createElement("code");
       code.className = "linux-cmd";
       code.textContent = m[0].trim();
+      const name = code.textContent.split(/\s+/)[0];
+      const tip = COMMAND_TIPS[name] || "Команда терминала: введи её в поле ввода.";
+      code.setAttribute("data-tip", tip);
+      code.setAttribute("title", tip);
+      code.tabIndex = 0;
       linuxGoal.appendChild(code);
       last = m.index + m[0].length;
     }

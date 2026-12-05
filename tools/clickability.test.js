@@ -12,11 +12,13 @@ const calls = [];
 function el(id) {
   return {
     id, textContent: '', value: '', hidden: false, disabled: false,
-    className: '', style: {}, children: [], scrollTop: 0, scrollHeight: 100,
+    className: '', style: {}, attrs: {}, children: [], scrollTop: 0, scrollHeight: 100,
     classList: { toggle() {}, add() {}, remove() {} },
     listeners: {},
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); handlers[id + ':' + type] = fn; },
-    setAttribute() {}, appendChild(c) { this.children.push(c); }, replaceChildren() { this.children = []; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    appendChild(c) { this.children.push(c); }, replaceChildren() { this.children = []; },
     focus() {}, setSelectionRange() {},
     getContext() { return { clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {}, arc() {}, save() {}, restore() {}, fillText() {} }; },
     get firstElementChild() { return el(id + '-child'); },
@@ -81,6 +83,20 @@ new Function('document', 'window', 'fetch', 'setTimeout', 'clearTimeout', 'setIn
     .filter(c => c.className === 'linux-cmd').map(c => c.textContent);
   for (const part of ['cat /etc/ssh/sshd_config', 'sed -i', 'systemctl restart sshd']) {
     if (!codes.some(c => c.includes(part))) throw new Error('команда не подсвечена жёлтым: ' + part);
+  }
+
+  // Подсказки при наведении: у каждой жёлтой команды есть data-tip и title.
+  const cmdEls = elements['linux-goal'].children.filter(c => c.className === 'linux-cmd');
+  for (const el of cmdEls) {
+    const tip = el.getAttribute('data-tip');
+    if (!tip || tip.length < 10) throw new Error('нет подсказки для команды: ' + el.textContent);
+    if (el.getAttribute('title') !== tip) throw new Error('title != data-tip: ' + el.textContent);
+    if (el.tabIndex !== 0) throw new Error('команда не доступна с клавиатуры: ' + el.textContent);
+  }
+  const catTip = cmdEls.find(c => c.textContent.startsWith('cat')).getAttribute('data-tip');
+  if (!catTip.includes('содержимое файла')) throw new Error('неверная подсказка cat: ' + catTip);
+  if (!html.includes('content: attr(data-tip)') || !html.includes('.linux-cmd:hover::after')) {
+    throw new Error('в CSS нет всплывающей подсказки для .linux-cmd');
   }
 
   if (!handlers['form:submit']) throw new Error('нет обработчика формы ввода');
