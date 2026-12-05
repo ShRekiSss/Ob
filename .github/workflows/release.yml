@@ -9,7 +9,55 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: tag matches version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' main.go | head -n1)
+          echo "tag=$tag version=$ver"
+          test "$tag" = "$ver"
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Нужно выполнить gofmt -w:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race ./...
+
+      - name: node tests
+        run: |
+          node tools/playthrough.test.js
+          node tools/clickability.test.js
+          node tools/arcade.test.js
+
+      - name: go build
+        run: go build ./...
+
   windows:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,14 +67,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: build helios7.exe
-        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o helios7.exe .
+      - name: build binaries
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o helios7.exe .
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o helios7-linux-amd64 .
+          GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o helios7-darwin-amd64 .
+          sha256sum helios7.exe helios7-linux-amd64 helios7-darwin-amd64 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            --title "Гелиос-7 ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            helios7.exe
+            --title "Отдел ИБ ${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --notes "Браузерный терминал-тренажёр на Go: 13 заданий отдела ИБ (логи, права, процессы, сеть, SSH, целостность, доказательства), автономный режим из index.html и бесконечная аркада.
+
+          Ассеты: helios7.exe (Windows), helios7-linux-amd64, helios7-darwin-amd64 и SHA256SUMS.txt. Перед запуском сверь SHA-256 скачанного файла — автообновление делает это само." \
+            helios7.exe helios7-linux-amd64 helios7-darwin-amd64 SHA256SUMS.txt

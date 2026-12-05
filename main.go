@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"embed"
@@ -31,9 +33,11 @@ var assets embed.FS
 const (
 	sessionCookie  = "station_sid"
 	sessionTTL     = 24 * time.Hour
-	version        = "1.8.1"
+	version        = "1.8.2"
 	latestRelease  = "https://api.github.com/repos/ShRekiSss/Ob/releases/latest"
 	applyUpdateArg = "--apply-update"
+	exeAsset       = "helios7.exe"
+	checksumAsset  = "SHA256SUMS.txt"
 )
 
 var startedAt = time.Now()
@@ -245,6 +249,43 @@ type releaseInfo struct {
 	} `json:"assets"`
 }
 
+// releaseAssetURL возвращает ссылку на ассет релиза, но только с github.com
+// по HTTPS — иначе обновление не скачивается.
+func releaseAssetURL(rel releaseInfo, name string) string {
+	for _, asset := range rel.Assets {
+		if asset.Name == name && strings.HasPrefix(asset.BrowserDownloadURL, "https://github.com/") {
+			return asset.BrowserDownloadURL
+		}
+	}
+	return ""
+}
+
+// checksumFor ищет в SHA256SUMS строку с нужным файлом. Поддерживаются
+// форматы sha256sum («hash  file», «hash *file») и просто «hash file».
+func checksumFor(data []byte, name string) string {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		file := strings.TrimPrefix(fields[1], "*")
+		if filepath.Base(file) == name {
+			return strings.ToLower(fields[0])
+		}
+	}
+	return ""
+}
+
+// verifySHA256 сверяет хэш скачанного файла с контрольной суммой из релиза.
+func verifySHA256(data []byte, wantHex string) bool {
+	want, err := hex.DecodeString(wantHex)
+	if err != nil || len(want) != sha256.Size {
+		return false
+	}
+	got := sha256.Sum256(data)
+	return subtle.ConstantTimeCompare(got[:], want) == 1
+}
+
 func versionParts(s string) []int {
 	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
 	parts := strings.Split(s, ".")
@@ -312,8 +353,14 @@ func isCertificateError(err error) bool {
 }
 
 func fetchLatestReleaseWith(client *http.Client) (releaseInfo, error) {
+	return fetchRelease(client, latestRelease)
+}
+
+// fetchRelease принимает URL параметром, чтобы поведение апдейтера можно
+// было проверить на httptest-сервере.
+func fetchRelease(client *http.Client, url string) (releaseInfo, error) {
 	var rel releaseInfo
-	req, err := http.NewRequest(http.MethodGet, latestRelease, nil)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return rel, err
 	}
@@ -333,25 +380,14 @@ func fetchLatestReleaseWith(client *http.Client) (releaseInfo, error) {
 	return rel, nil
 }
 
-// fetchLatestRelease пробует обычную проверку сертификата, а если сеть
-// подменяет TLS (корпоративный прокси/антивирус), повторяет без проверки.
+// fetchLatestRelease всегда проверяет сертификат. Обход TLS — только явный
+// (NO_UPDATE_TLS_VERIFY=1): автоматический повтор без проверки позволял бы
+// подменить исполняемый файл через MITM. При ошибке сертификата обновление
+// просто пропускается, игра запускается на текущей версии.
 func fetchLatestRelease() (releaseInfo, bool, error) {
-	envInsecure := os.Getenv("NO_UPDATE_TLS_VERIFY") == "1"
-
+	insecure := os.Getenv("NO_UPDATE_TLS_VERIFY") == "1"
 	rel, err := fetchLatestReleaseWith(updateClient(8 * time.Second))
-	if err == nil {
-		return rel, envInsecure, nil
-	}
-	if !isCertificateError(err) || envInsecure {
-		return rel, envInsecure, err
-	}
-
-	log.Print("сертификат GitHub не прошёл проверку — повторяем с обходом TLS")
-	rel, err = fetchLatestReleaseWith(updateClientMode(8*time.Second, true))
-	if err != nil {
-		return rel, false, err
-	}
-	return rel, true, nil
+	return rel, insecure, err
 }
 
 func maybeUpdate() {
@@ -366,7 +402,7 @@ func maybeUpdate() {
 	rel, insecureTLS, err := fetchLatestRelease()
 	if err != nil {
 		log.Printf("проверка обновлений пропущена: %v", err)
-		if strings.Contains(strings.ToLower(err.Error()), "certificate") {
+		if isCertificateError(err) {
 			log.Print("совет: сверь дату и время в Windows; если сеть подменяет сертификат, положи его корень в ca.pem рядом с exe или задай NO_UPDATE_TLS_VERIFY=1")
 		}
 		return
@@ -375,15 +411,14 @@ func maybeUpdate() {
 		return
 	}
 
-	var assetURL string
-	for _, asset := range rel.Assets {
-		if asset.Name == "helios7.exe" && strings.HasPrefix(asset.BrowserDownloadURL, "https://github.com/") {
-			assetURL = asset.BrowserDownloadURL
-			break
-		}
-	}
+	assetURL := releaseAssetURL(rel, exeAsset)
 	if assetURL == "" {
 		log.Printf("вышла версия %s, но exe в релизе не найден", rel.TagName)
+		return
+	}
+	checksumURL := releaseAssetURL(rel, checksumAsset)
+	if checksumURL == "" {
+		log.Printf("в релизе %s нет %s — обновление отменено", rel.TagName, checksumAsset)
 		return
 	}
 
@@ -427,6 +462,29 @@ func maybeUpdate() {
 		_ = os.Remove(updatePath)
 		return
 	}
+
+	// Подтверждаем exe контрольной суммой из того же релиза: одного заголовка
+	// MZ недостаточно, чтобы отличить настоящий бинарник от подменённого.
+	sumsRes, err := client.Get(checksumURL)
+	if err != nil {
+		log.Printf("не удалось скачать %s: %v", checksumAsset, err)
+		_ = os.Remove(updatePath)
+		return
+	}
+	sums, readErr := io.ReadAll(io.LimitReader(sumsRes.Body, 1<<20))
+	_ = sumsRes.Body.Close()
+	if sumsRes.StatusCode != http.StatusOK || readErr != nil {
+		log.Printf("не удалось прочитать %s: %v %s", checksumAsset, readErr, sumsRes.Status)
+		_ = os.Remove(updatePath)
+		return
+	}
+	want := checksumFor(sums, exeAsset)
+	if want == "" || !verifySHA256(data, want) {
+		log.Printf("SHA-256 helios7.exe не совпал с %s — обновление отменено", checksumAsset)
+		_ = os.Remove(updatePath)
+		return
+	}
+
 	if err := os.WriteFile(installPath, data, 0700); err != nil {
 		_ = os.Remove(updatePath)
 		log.Printf("не удалось подготовить установщик: %v", err)
